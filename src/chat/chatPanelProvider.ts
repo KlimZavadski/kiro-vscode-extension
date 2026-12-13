@@ -13,6 +13,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { CliManager } from '../cli/cliManager';
 import type { CliProcess } from '../cli/cliProcess';
+import { readV2Sessions } from '../cli/v2Sessions';
 import { WorkspaceContextProvider } from '../context/workspaceContextProvider';
 import type { ExtToWebviewMessage, WebviewToExtMessage, ContextUsage, TranscriptItem, SessionInfo } from '../types';
 
@@ -504,20 +505,30 @@ export class ChatPanelProvider implements vscode.Disposable {
     }
 
     private async _publishSessions(proc: CliProcess): Promise<void> {
+        const workspacePath = this._cliManager.getWorkspacePath();
         let sessions: SessionInfo[] = [];
+        let listError: string | undefined;
         if (typeof proc.listSessions === 'function') {
             try {
-                sessions = await proc.listSessions(this._cliManager.getWorkspacePath());
+                sessions = await proc.listSessions(workspacePath);
             } catch (err) {
-                if (!this._announcedListError) {
-                    this._announcedListError = true;
-                    const message = err instanceof Error ? err.message : 'unknown error';
-                    this._postMessage({
-                        type: 'systemMessage',
-                        message: `Previous sessions aren't available (${message}).`,
-                    });
-                }
+                listError = err instanceof Error ? err.message : 'unknown error';
             }
+        }
+        if (sessions.length === 0) {
+            const fromDisk = await readV2Sessions(workspacePath);
+            if (fromDisk.length > 0) {
+                sessions = fromDisk;
+                listError = undefined;
+                _log.appendLine(`[sessions] Using ${fromDisk.length} v2 session file(s) for ${workspacePath}`);
+            }
+        }
+        if (listError && !this._announcedListError) {
+            this._announcedListError = true;
+            this._postMessage({
+                type: 'systemMessage',
+                message: `Previous sessions aren't available (${listError}).`,
+            });
         }
         this._postMessage({
             type: 'sessions',
