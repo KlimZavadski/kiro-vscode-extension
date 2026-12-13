@@ -91,7 +91,7 @@ export class CommandRegistry implements vscode.Disposable {
      */
     private async _handleRestartCli(): Promise<void> {
         // Clear chat and show progress
-        this._chatPanelProvider.postMessage({ type: 'clearChat' });
+        this._chatPanelProvider.clearDisplayedChat();
         this._chatPanelProvider.postMessage({
             type: 'systemMessage',
             message: 'Checking authentication...',

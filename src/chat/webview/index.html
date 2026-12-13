@@ -31,9 +31,12 @@
                     <div class="context-tooltip-total">Total: <span id="ctx-total">0</span>%</div>
                 </div>
             </div>
+            <select id="session-selector" class="session-selector" title="Previous chats">
+                <option value="__new__">New chat</option>
+            </select>
             <div class="header-spacer"></div>
-            <button id="start-spec-btn" class="header-icon-btn" title="Start Spec">📋</button>
-            <button id="clear-chat-btn" class="clear-chat-btn" title="Clear chat">🗑</button>
+            <button id="start-spec-btn" class="header-icon-btn" title="Start Spec — requirements, design, and tasks" aria-label="Start Spec">📋</button>
+            <button id="clear-chat-btn" class="clear-chat-btn" title="New chat — clear this conversation and its context" aria-label="New chat">🗑</button>
         </div>
         <div id="messages" class="messages"></div>
         <div id="loading-indicator" class="loading-indicator hidden">

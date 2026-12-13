@@ -24,6 +24,7 @@ export class CliManager implements vscode.Disposable {
     private _process: CliProcess | null = null;
     private readonly _options: CliManagerOptions;
     private _isReconnecting = false;
+    private _starting: Promise<CliProcess> | null = null;
 
     /** Callback to post system messages during reconnect. */
     private _onSystemMessage: ((message: string) => void) | null = null;
@@ -168,25 +169,49 @@ export class CliManager implements vscode.Disposable {
         });
     }
 
-    /**
-     * Spawns a CLI process if one isn't already alive. Reuses the existing
-     * process if it's still running (lazy spawning).
-     *
-     * Requirement 3.1
-     */
-    async ensureProcess(): Promise<CliProcess> {
-        // Reuse existing process if alive
+    /** The live CLI process, or null when none is running. */
+    getProcess(): CliProcess | null {
         if (this._process && this._process.isAlive) {
             return this._process;
         }
+        return null;
+    }
 
-        // Clean up dead process
+    /** Current workspace folder, or the home directory when none is open. */
+    getWorkspacePath(): string {
+        return this._getWorkspacePath();
+    }
+
+    /**
+     * Spawns the CLI and completes the ACP handshake without opening a session.
+     * Reuses the existing process when it is still alive.
+     */
+    async ensureAgent(): Promise<CliProcess> {
+        if (this._starting) {
+            return this._starting;
+        }
+        if (this._process && this._process.isAlive && this._process.isInitialized) {
+            return this._process;
+        }
+        this._starting = this._startAgent().finally(() => {
+            this._starting = null;
+        });
+        return this._starting;
+    }
+
+    private async _startAgent(): Promise<CliProcess> {
+        if (this._process && this._process.isAlive) {
+            if (!this._process.isInitialized) {
+                await this._process.initialize();
+            }
+            return this._process;
+        }
+
         if (this._process) {
             this._process.dispose();
             this._process = null;
         }
 
-        // Determine CLI path, re-resolving if needed
         let cliPath = this._resolvedCliPath;
         if (!cliPath) {
             cliPath = await this.resolveCliPath();
@@ -205,7 +230,6 @@ export class CliManager implements vscode.Disposable {
                 this._process = null;
                 this._setState({ status: 'ready', cliPath: cliPath! });
 
-                // Attempt auto-reconnect on unexpected exits
                 const wasUnexpected = exitInfo.code !== 0 && exitInfo.code !== null;
                 if (wasUnexpected && !this._isReconnecting) {
                     this._attemptAutoReconnect();
@@ -213,10 +237,26 @@ export class CliManager implements vscode.Disposable {
             }
         });
 
-        // Initialize ACP and create session
-        await cliProcess.initializeAndCreateSession(workspacePath);
-
+        await cliProcess.initialize();
         this._setState({ status: 'running', cliPath, process: cliProcess });
+        return cliProcess;
+    }
+
+    /**
+     * Spawns a CLI process if one isn't already alive and makes sure a session
+     * is open. Reuses the existing process and session when they are still alive.
+     *
+     * Requirement 3.1
+     */
+    async ensureProcess(): Promise<CliProcess> {
+        const cliProcess = await this.ensureAgent();
+        if (!cliProcess.sessionId) {
+            await cliProcess.createSession(this._getWorkspacePath());
+            const cliPath = this._resolvedCliPath;
+            if (cliPath) {
+                this._setState({ status: 'running', cliPath, process: cliProcess });
+            }
+        }
         return cliProcess;
     }
 

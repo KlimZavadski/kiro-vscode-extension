@@ -60,6 +60,22 @@ export interface ContextUsage {
     total: number;
 }
 
+/** One visible row in the chat, kept so a reopened panel can redraw the session. */
+export type TranscriptItem =
+    | { type: 'user'; text: string; messageId?: string }
+    | { type: 'assistant'; text: string; messageId?: string }
+    | { type: 'tool'; title: string; status: string }
+    | { type: 'system'; text: string }
+    | { type: 'error'; text: string };
+
+/** A saved CLI session returned by `session/list`. */
+export interface SessionInfo {
+    sessionId: string;
+    title?: string;
+    cwd?: string;
+    updatedAt?: string;
+}
+
 // ---------------------------------------------------------------------------
 // Spec Types (Requirement 5.2)
 // ---------------------------------------------------------------------------
@@ -119,7 +135,10 @@ export type ExtToWebviewMessage =
     | { type: 'configOptions'; options: ConfigOption[] }
     | { type: 'clearChat' }
     | { type: 'contextUsage'; usage: ContextUsage }
-    | { type: 'specPhaseBar'; phase: SpecPhase; phaseIndex: number; phases: string[] };
+    | { type: 'specPhaseBar'; phase: SpecPhase; phaseIndex: number; phases: string[] }
+    | { type: 'restoreTranscript'; items: TranscriptItem[] }
+    | { type: 'userEcho'; text: string }
+    | { type: 'sessions'; currentSessionId: string | null; sessions: SessionInfo[] };
 
 /** Webview → Extension Host */
 export type WebviewToExtMessage =
@@ -133,7 +152,9 @@ export type WebviewToExtMessage =
     | { type: 'specCancel' }
     | { type: 'startSpec' }
     | { type: 'clearChat' }
-    | { type: 'ready' };
+    | { type: 'ready' }
+    | { type: 'newSession' }
+    | { type: 'selectSession'; sessionId: string };
 
 // ---------------------------------------------------------------------------
 // Config Option Types (Requirement 12)

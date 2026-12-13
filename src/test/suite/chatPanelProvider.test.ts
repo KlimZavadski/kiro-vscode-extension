@@ -92,7 +92,15 @@ suite('ChatPanelProvider - Retry Logic', () => {
             }
             // Second call succeeds
             return Promise.resolve({
-                sendStreamingRequest: sandbox.stub().resolves({ id: 'req-2' }),
+                sessionId: 'sess-1',
+                configOptions: [],
+                sendPrompt: sandbox.stub().callsFake(async (_text: string, onUpdate: (update: Record<string, unknown>) => void) => {
+                    onUpdate({
+                        sessionUpdate: 'agent_message_chunk',
+                        content: { type: 'text', text: 'ok' },
+                    });
+                    return {};
+                }),
             } as any);
         });
 
@@ -124,7 +132,9 @@ suite('ChatPanelProvider - Retry Logic', () => {
 
         // Now set up success for the retry
         cliManager.ensureProcess.resolves({
-            sendStreamingRequest: sandbox.stub().resolves({ id: 'req-2' }),
+            sessionId: 'sess-1',
+            configOptions: [],
+            sendPrompt: sandbox.stub().resolves({}),
         } as any);
 
         // Get the onDidReceiveMessage handler and simulate a retry message
@@ -152,7 +162,9 @@ suite('ChatPanelProvider - Retry Logic', () => {
 
         // Second call succeeds
         cliManager.ensureProcess.onSecondCall().resolves({
-            sendStreamingRequest: sandbox.stub().resolves({ id: 'req-2' }),
+            sessionId: 'sess-1',
+            configOptions: [],
+            sendPrompt: sandbox.stub().resolves({}),
         } as any);
 
         await provider.handleUserMessage('my message');
@@ -179,6 +191,27 @@ suite('ChatPanelProvider - Retry Logic', () => {
         assert.ok(
             (errorPost!.args[0].message as string).includes('process crashed'),
             'Webview error should contain original message'
+        );
+    });
+
+    test('restores the visible history when the panel webview reloads', async () => {
+        cliManager.ensureProcess.rejects(new Error('offline'));
+        showErrorMessageStub.resolves(undefined);
+
+        await provider.handleUserMessage('where were we');
+
+        fakeWebview.postMessage.resetHistory();
+        const messageHandler = fakeWebview.onDidReceiveMessage.firstCall.args[0] as (message: { type: string }) => Promise<void>;
+        await messageHandler({ type: 'ready' });
+
+        const restore = fakeWebview.postMessage.getCalls().find(
+            (call: sinon.SinonSpyCall) => call.args[0]?.type === 'restoreTranscript'
+        );
+        assert.ok(restore, 'Should redraw the stored transcript');
+        const items = restore!.args[0].items as Array<{ type: string; text: string }>;
+        assert.ok(
+            items.some((item) => item.type === 'user' && item.text === 'where were we'),
+            'Reopened panel should show the previous user message'
         );
     });
 });

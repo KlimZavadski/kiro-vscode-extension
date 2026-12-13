@@ -12,10 +12,12 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
 import { CliManager } from '../cli/cliManager';
+import type { CliProcess } from '../cli/cliProcess';
 import { WorkspaceContextProvider } from '../context/workspaceContextProvider';
-import type { ExtToWebviewMessage, WebviewToExtMessage, ContextUsage } from '../types';
+import type { ExtToWebviewMessage, WebviewToExtMessage, ContextUsage, TranscriptItem, SessionInfo } from '../types';
 
 const VIEW_TYPE = 'kiro.chatPanel';
+const LAST_SESSION_KEY = 'kiro.lastSessionId';
 const _log = vscode.window.createOutputChannel('Kiro Chat');
 
 export class ChatPanelProvider implements vscode.Disposable {
@@ -44,10 +46,28 @@ export class ChatPanelProvider implements vscode.Disposable {
      */
     private _lastActiveTextEditor: vscode.TextEditor | undefined;
 
+    /** Visible chat rows for the session that is open in this window. */
+    private _transcript: TranscriptItem[] = [];
+
+    /** In-flight resume of the last session. Shared so a prompt waits for it. */
+    private _boot: Promise<void> | null = null;
+
+    /** Serializes prompts, session loads, and new-chat so they cannot overlap. */
+    private _gate: Promise<void> = Promise.resolve();
+
+    /** True after the current webview has been painted with `_transcript`. */
+    private _domSynced = false;
+
+    private _announcedListError = false;
+
+    /** True after a CLI process has reached the running state in this window. */
+    private _agentWasRunning = false;
+
     constructor(
         private readonly _extensionUri: vscode.Uri,
         private readonly _cliManager: CliManager,
-        _contextProvider: WorkspaceContextProvider
+        _contextProvider: WorkspaceContextProvider,
+        private readonly _workspaceState?: vscode.Memento
     ) {
         // Seed with the current active editor
         this._lastActiveTextEditor = vscode.window.activeTextEditor;
@@ -60,6 +80,32 @@ export class ChatPanelProvider implements vscode.Disposable {
                 }
             })
         );
+
+        const onState = this._cliManager.onDidChangeState;
+        if (typeof onState === 'function') {
+            const stateSub = onState((state) => {
+                if (state.status === 'running') {
+                    this._agentWasRunning = true;
+                    if (state.process.sessionId) {
+                        this._rememberSession(state.process.sessionId);
+                    }
+                    return;
+                }
+                if (state.status === 'ready' && this._agentWasRunning) {
+                    // The process that owned the visible chat is gone. Drop the
+                    // stale transcript and open the saved session on the next agent.
+                    this._agentWasRunning = false;
+                    this._transcript = [];
+                    this._domSynced = false;
+                    this._boot = null;
+                    this._postMessage({ type: 'clearChat' });
+                    void this._onPanelReady();
+                }
+            });
+            if (stateSub) {
+                this._disposables.push(stateSub);
+            }
+        }
 
         // Wire up CLI manager message callbacks for auto-reconnect
         this._cliManager.setMessageCallbacks(
@@ -168,6 +214,9 @@ export class ChatPanelProvider implements vscode.Disposable {
 
         try {
             const cliProcess = await this._cliManager.ensureProcess();
+            if (cliProcess.sessionId) {
+                this._rememberSession(cliProcess.sessionId);
+            }
             _log.appendLine(`[Chat] Sending prompt: "${promptText.substring(0, 120)}"`);
 
             // Wire up metadata handler for context usage
@@ -184,30 +233,13 @@ export class ChatPanelProvider implements vscode.Disposable {
             await cliProcess.sendPrompt(promptText, (update) => {
                 const sessionUpdate = update.sessionUpdate as string;
                 _log.appendLine(`[Chat] Got update: ${sessionUpdate}`);
+                this._recordUpdate(update, true);
 
-                if (sessionUpdate === 'agent_message_chunk') {
-                    const content = update.content as { type: string; text?: string } | undefined;
-                    if (content?.text) {
-                        _log.appendLine(`[Chat] Chunk: "${content.text.substring(0, 50)}"`);
-                        this._postMessage({ type: 'response', content: content.text, done: false });
-
-                        // Capture content for spec workflow if active
-                        if (isSpecPrompt) {
-                            this._specContentCapture?.(content.text);
-                        }
+                if (isSpecPrompt && sessionUpdate === 'agent_message_chunk') {
+                    const text = textOfContent(update.content);
+                    if (text) {
+                        this._specContentCapture?.(text);
                     }
-                } else if (sessionUpdate === 'tool_call' || sessionUpdate === 'tool_call_update') {
-                    const title = update.title as string | undefined;
-                    const status = update.status as string | undefined;
-                    const kind = update.kind as string | undefined;
-                    if (title) {
-                        _log.appendLine(`[Chat] Tool: ${title} [${status || ''}]`);
-                        this._postMessage({ type: 'toolStatus', title, status: status || '', kind: kind || '' });
-                    }
-                } else if (sessionUpdate === 'config_options_update') {
-                    this._parseAndSendConfigOptions(update);
-                } else if (sessionUpdate === 'context_usage') {
-                    this._handleContextUsageUpdate(update);
                 }
             });
 
@@ -241,7 +273,7 @@ export class ChatPanelProvider implements vscode.Disposable {
                 ...actions
             );
             if (action === 'Retry') {
-                this._sendPromptInternal(promptText, isSpecPrompt);
+                await this._sendPromptInternal(promptText, isSpecPrompt);
             } else if (action === 'Restart CLI') {
                 vscode.commands.executeCommand('kiro.restartCli');
             }
@@ -258,8 +290,32 @@ export class ChatPanelProvider implements vscode.Disposable {
         if (!this._panel) {
             return;
         }
-        const enrichedText = this._buildContextEnrichedPrompt(text);
-        await this._sendPromptInternal(enrichedText, false);
+        try {
+            await this._ensureBoot();
+        } catch {
+            // Resume failed; the prompt below still starts a session.
+        }
+        await this._runExclusive(async () => {
+            this._appendTranscriptText('user', text, false);
+            if (!this._domSynced) {
+                this._postTranscript();
+                this._domSynced = true;
+            } else {
+                this._postMessage({ type: 'userEcho', text });
+            }
+            const enrichedText = this._buildContextEnrichedPrompt(text);
+            await this._sendPromptInternal(enrichedText, false);
+        });
+    }
+
+    /**
+     * Drops the visible transcript. Used when the CLI process itself is replaced,
+     * which already opens a new session.
+     */
+    clearDisplayedChat(): void {
+        this._transcript = [];
+        this._domSynced = false;
+        this._postMessage({ type: 'clearChat' });
     }
 
     /**
@@ -285,7 +341,12 @@ export class ChatPanelProvider implements vscode.Disposable {
         }
 
         this._postMessage({ type: 'systemMessage', message: `Generating ${phaseLabel}...` });
-        await this._sendPromptInternal(prompt, true);
+        try {
+            await this._ensureBoot();
+        } catch {
+            // Resume failed; the spec prompt can still open a session.
+        }
+        await this._runExclusive(() => this._sendPromptInternal(prompt, true));
     }
 
     /**
@@ -309,6 +370,264 @@ export class ChatPanelProvider implements vscode.Disposable {
      * activeTextEditor returns null. We track the last real text editor
      * separately to avoid this.
      */
+    private _runExclusive<T>(op: () => Promise<T>): Promise<T> {
+        const run = this._gate.then(op, op);
+        this._gate = run.then(() => undefined, () => undefined);
+        return run;
+    }
+
+    private _ensureBoot(): Promise<void> {
+        if (!this._boot) {
+            this._boot = this._restoreOrResume().catch((err) => {
+                this._boot = null;
+                throw err;
+            });
+        }
+        return this._boot;
+    }
+
+    /**
+     * On a fresh process, reload the session that was open last time so the
+     * model's context and the on-screen history are the same conversation.
+     * A process that is already alive keeps the transcript we recorded.
+     */
+    private async _restoreOrResume(): Promise<void> {
+        if (this._cliManager.getProcess()?.sessionId) {
+            return;
+        }
+        const saved = this._workspaceState?.get<string>(LAST_SESSION_KEY);
+        const proc = await this._cliManager.ensureAgent();
+        if (!proc || !saved) {
+            return;
+        }
+        await this._runExclusive(async () => {
+            if (proc.sessionId) {
+                return;
+            }
+            await this._loadSessionIntoUi(proc, saved);
+        });
+    }
+
+    private async _onPanelReady(): Promise<void> {
+        try {
+            await this._ensureBoot();
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Failed to restore the last session';
+            this._postMessage({ type: 'error', message });
+        }
+        await this._publishModelList();
+        this._postTranscript();
+        this._domSynced = true;
+        const proc = this._cliManager.getProcess();
+        if (proc?.sessionId) {
+            this._rememberSession(proc.sessionId);
+        }
+        if (proc && proc.configOptions.length > 0) {
+            this._postMessage({ type: 'configOptions', options: proc.configOptions });
+        }
+        this._postMessage({ type: 'contextUsage', usage: this._contextUsage });
+        if (proc) {
+            await this._publishSessions(proc);
+        }
+    }
+
+    private async _selectSession(sessionId: string): Promise<void> {
+        if (!sessionId || sessionId === this._cliManager.getProcess()?.sessionId) {
+            return;
+        }
+        try {
+            await this._runExclusive(async () => {
+                const proc = await this._cliManager.ensureAgent();
+                await this._loadSessionIntoUi(proc, sessionId);
+                await this._publishSessions(proc);
+            });
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Failed to open that session';
+            this._postMessage({ type: 'error', message });
+        }
+    }
+
+    private async _startNewSession(): Promise<void> {
+        try {
+            await this._runExclusive(async () => {
+                const proc = await this._cliManager.ensureAgent();
+                const id = await proc.createSession(this._cliManager.getWorkspacePath());
+                this._transcript = [];
+                this._contextUsage = { conversation: 0, mcpTools: 0, steeringFiles: 0, total: 0 };
+                this._domSynced = true;
+                this._rememberSession(id);
+                this._postMessage({ type: 'clearChat' });
+                this._postMessage({ type: 'contextUsage', usage: this._contextUsage });
+                if (proc.configOptions.length > 0) {
+                    this._postMessage({ type: 'configOptions', options: proc.configOptions });
+                }
+                    await this._publishSessions(proc);
+            });
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Failed to start a new chat';
+            this._postMessage({ type: 'error', message });
+            const proc = this._cliManager.getProcess();
+            if (proc) {
+                await this._publishSessions(proc);
+            }
+        }
+    }
+
+    private async _loadSessionIntoUi(proc: CliProcess, sessionId: string): Promise<void> {
+        const previous = this._transcript.map((item) => ({ ...item }));
+        const previousUsage = { ...this._contextUsage };
+        this._transcript = [];
+        this._domSynced = false;
+        this._postMessage({ type: 'clearChat' });
+        this._postMessage({ type: 'loading', active: true });
+        try {
+            await proc.loadSession(sessionId, this._cliManager.getWorkspacePath(), (update) => {
+                this._recordUpdate(update, false);
+            });
+            this._rememberSession(sessionId);
+            this._postTranscript();
+            this._domSynced = true;
+            if (proc.configOptions.length > 0) {
+                this._postMessage({ type: 'configOptions', options: proc.configOptions });
+            }
+        } catch (err) {
+            this._transcript = previous;
+            this._contextUsage = previousUsage;
+            this._postTranscript();
+            this._domSynced = true;
+            this._postMessage({ type: 'contextUsage', usage: previousUsage });
+            const message = err instanceof Error ? err.message : 'Failed to open that session';
+            this._postMessage({ type: 'error', message });
+        } finally {
+            this._postMessage({ type: 'loading', active: false });
+        }
+    }
+
+    private async _publishSessions(proc: CliProcess): Promise<void> {
+        let sessions: SessionInfo[] = [];
+        if (typeof proc.listSessions === 'function') {
+            try {
+                sessions = await proc.listSessions(this._cliManager.getWorkspacePath());
+            } catch (err) {
+                if (!this._announcedListError) {
+                    this._announcedListError = true;
+                    const message = err instanceof Error ? err.message : 'unknown error';
+                    this._postMessage({
+                        type: 'systemMessage',
+                        message: `Previous sessions aren't available (${message}).`,
+                    });
+                }
+            }
+        }
+        this._postMessage({
+            type: 'sessions',
+            currentSessionId: proc.sessionId,
+            sessions,
+        });
+    }
+
+    private _rememberSession(sessionId: string | null): void {
+        if (!sessionId || !this._workspaceState) {
+            return;
+        }
+        void this._workspaceState.update(LAST_SESSION_KEY, sessionId);
+    }
+
+    private _postTranscript(): void {
+        this._postMessage({
+            type: 'restoreTranscript',
+            items: this._transcript.map((item) => ({ ...item })),
+        });
+    }
+
+    private _appendTranscriptText(role: 'user' | 'assistant', text: string, asChunk: boolean, messageId?: string): void {
+        if (!text) {
+            return;
+        }
+        const last = this._transcript[this._transcript.length - 1];
+        if (asChunk && last && last.type === role) {
+            if (messageId && last.messageId && last.messageId !== messageId) {
+                this._transcript.push({ type: role, text, messageId });
+                return;
+            }
+            last.text += text;
+            if (messageId) {
+                last.messageId = messageId;
+            }
+            return;
+        }
+        this._transcript.push(messageId ? { type: role, text, messageId } : { type: role, text });
+    }
+
+    /**
+     * Records a session update and, while a live turn is streaming, mirrors it
+     * into the open panel. Replay (`echo` false) only fills the transcript;
+     * the panel is redrawn once the load finishes.
+     */
+    private _recordUpdate(update: Record<string, unknown>, echo: boolean): void {
+        const sessionUpdate = update.sessionUpdate as string;
+        const messageId = typeof update.messageId === 'string' ? update.messageId : undefined;
+
+        if (sessionUpdate === 'user_message_chunk') {
+            if (!echo) {
+                const text = textOfContent(update.content);
+                if (text) {
+                    this._appendTranscriptText('user', text, true, messageId);
+                }
+            }
+            return;
+        }
+
+        if (sessionUpdate === 'agent_message_chunk') {
+            const text = textOfContent(update.content);
+            if (!text) {
+                return;
+            }
+            _log.appendLine(`[Chat] Chunk: "${text.substring(0, 50)}"`);
+            this._appendTranscriptText('assistant', text, true, messageId);
+            if (echo) {
+                this._postMessage({ type: 'response', content: text, done: false });
+            }
+            return;
+        }
+
+        if (sessionUpdate === 'tool_call' || sessionUpdate === 'tool_call_update') {
+            const title = update.title as string | undefined;
+            const status = (update.status as string | undefined) || '';
+            const kind = (update.kind as string | undefined) || '';
+            if (!title) {
+                return;
+            }
+            const hidden = status === 'in_progress' && (title === 'read' || title === 'write' || title === 'shell');
+            if (!hidden) {
+                this._transcript.push({ type: 'tool', title, status });
+            }
+            if (echo) {
+                _log.appendLine(`[Chat] Tool: ${title} [${status}]`);
+                this._postMessage({ type: 'toolStatus', title, status, kind });
+            }
+            return;
+        }
+
+        if (sessionUpdate === 'config_options_update' || sessionUpdate === 'config_option_update') {
+            this._parseAndSendConfigOptions(update);
+            return;
+        }
+
+        if (sessionUpdate === 'context_usage') {
+            this._handleContextUsageUpdate(update);
+            return;
+        }
+
+        if (sessionUpdate === 'session_info_update') {
+            const meta = update._meta as { kiro?: { kind?: string } } | undefined;
+            if (meta?.kiro?.kind === 'context_usage' && typeof update.usagePercentage === 'number') {
+                this._contextUsage = { ...this._contextUsage, total: update.usagePercentage };
+                this._postMessage({ type: 'contextUsage', usage: this._contextUsage });
+            }
+        }
+    }
+
     private _buildContextEnrichedPrompt(userText: string): string {
         const editor = this._lastActiveTextEditor;
         if (!editor || editor.document.isClosed) {
@@ -348,16 +667,26 @@ export class ChatPanelProvider implements vscode.Disposable {
     /**
      * Routes incoming Webview messages to the appropriate handler.
      */
-    private _onWebviewMessage(message: WebviewToExtMessage): void {
+    private async _onWebviewMessage(message: WebviewToExtMessage): Promise<void> {
         switch (message.type) {
             case 'sendMessage':
-                this.handleUserMessage(message.text);
+                await this.handleUserMessage(message.text);
                 break;
             case 'retry':
-                // Re-send the last failed message if available (Requirement 11.3)
+                // Re-send the last failed prompt without adding another user bubble.
                 if (this._lastFailedMessage !== null) {
-                    this.handleUserMessage(this._lastFailedMessage);
+                    const prompt = this._lastFailedMessage;
+                    await this._runExclusive(() => this._sendPromptInternal(prompt, false));
                 }
+                break;
+            case 'ready':
+                await this._onPanelReady();
+                break;
+            case 'newSession':
+                await this._startNewSession();
+                break;
+            case 'selectSession':
+                await this._selectSession(message.sessionId);
                 break;
             case 'selectModel':
                 // Handle model selection from the webview (Requirement 12.2)
@@ -376,11 +705,9 @@ export class ChatPanelProvider implements vscode.Disposable {
                 vscode.commands.executeCommand('kiro.startSpec');
                 break;
             case 'clearChat':
-                // Forward clearChat back to webview to clear the UI
-                this._postMessage({ type: 'clearChat' });
-                break;
-            case 'ready':
-                void this._publishModelList();
+                // The trash button starts a real session, so the model context
+                // matches the empty screen.
+                await this._startNewSession();
                 break;
             case 'selectFiles':
             case 'advanceSpec':
@@ -540,6 +867,11 @@ export class ChatPanelProvider implements vscode.Disposable {
      * Posts a typed message to the Webview.
      */
     private _postMessage(message: ExtToWebviewMessage): void {
+        if (message.type === 'systemMessage') {
+            this._transcript.push({ type: 'system', text: message.message });
+        } else if (message.type === 'error') {
+            this._transcript.push({ type: 'error', text: message.message });
+        }
         this._panel?.webview.postMessage(message);
     }
 
@@ -589,4 +921,18 @@ export class ChatPanelProvider implements vscode.Disposable {
         }
         return nonce;
     }
+}
+
+function textOfContent(content: unknown): string {
+    if (typeof content === 'string') {
+        return content;
+    }
+    if (Array.isArray(content)) {
+        return content.map((part) => textOfContent(part)).join('');
+    }
+    if (content && typeof content === 'object' && 'text' in content) {
+        const text = (content as { text?: unknown }).text;
+        return typeof text === 'string' ? text : '';
+    }
+    return '';
 }

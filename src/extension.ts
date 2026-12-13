@@ -62,7 +62,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const contextProvider = new WorkspaceContextProvider();
 
     // 5. Create ChatPanelProvider
-    const chatPanelProvider = new ChatPanelProvider(context.extensionUri, cliManager, contextProvider);
+    const chatPanelProvider = new ChatPanelProvider(
+        context.extensionUri,
+        cliManager,
+        contextProvider,
+        context.workspaceState
+    );
 
     // 6. Create SpecWorkflowManager
     const specWorkflowManager = new SpecWorkflowManager(cliManager, chatPanelProvider);

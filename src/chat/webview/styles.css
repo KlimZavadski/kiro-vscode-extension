@@ -55,6 +55,25 @@ body {
     border-color: var(--vscode-focusBorder, #007fd4);
 }
 
+.session-selector {
+    flex: 1;
+    min-width: 0;
+    max-width: 280px;
+    font-family: var(--vscode-font-family, sans-serif);
+    font-size: calc(var(--vscode-font-size, 13px) - 1px);
+    color: var(--vscode-dropdown-foreground, #ccc);
+    background-color: var(--vscode-dropdown-background, #3c3c3c);
+    border: 1px solid var(--vscode-dropdown-border, #3c3c3c);
+    border-radius: 3px;
+    padding: 3px 6px;
+    outline: none;
+    cursor: pointer;
+}
+
+.session-selector:focus {
+    border-color: var(--vscode-focusBorder, #007fd4);
+}
+
 /* ---- Context Usage Indicator ---- */
 
 .context-usage {

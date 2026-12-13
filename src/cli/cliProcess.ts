@@ -8,7 +8,7 @@
 
 import * as vscode from 'vscode';
 import { spawn, ChildProcess } from 'child_process';
-import type { AcpRequest, AcpResponse, ConfigOption } from '../types';
+import type { AcpRequest, AcpResponse, ConfigOption, SessionInfo } from '../types';
 
 /** Shared output channel for ACP protocol debugging */
 const _log = vscode.window.createOutputChannel('Kiro ACP');
@@ -23,12 +23,45 @@ interface PendingRequest {
     reject: (error: Error) => void;
 }
 
+/**
+ * Reads one `session/list` result page. Unknown fields are ignored.
+ */
+export function readSessionListPage(result: unknown): { sessions: SessionInfo[]; nextCursor?: string } {
+    if (!result || typeof result !== 'object') {
+        return { sessions: [] };
+    }
+    const record = result as Record<string, unknown>;
+    const rawSessions = Array.isArray(record.sessions) ? record.sessions : [];
+    const sessions: SessionInfo[] = [];
+    for (const item of rawSessions) {
+        if (!item || typeof item !== 'object') {
+            continue;
+        }
+        const row = item as Record<string, unknown>;
+        if (typeof row.sessionId !== 'string' || !row.sessionId) {
+            continue;
+        }
+        sessions.push({
+            sessionId: row.sessionId,
+            title: typeof row.title === 'string' ? row.title : undefined,
+            cwd: typeof row.cwd === 'string' ? row.cwd : undefined,
+            updatedAt: typeof row.updatedAt === 'string' ? row.updatedAt : undefined,
+        });
+    }
+    const nextCursor = typeof record.nextCursor === 'string' && record.nextCursor
+        ? record.nextCursor
+        : undefined;
+    return { sessions, nextCursor };
+}
+
 export class CliProcess implements vscode.Disposable {
     private readonly _process: ChildProcess;
     private _alive: boolean = false;
     private readonly _pendingRequests = new Map<string, PendingRequest>();
     private _stdoutBuffer: string = '';
     private _sessionId: string | null = null;
+    private _initialized = false;
+    private _promptActive = false;
     private _onSessionUpdate: ((update: Record<string, unknown>) => void) | null = null;
     private _onMetadata: ((metadata: Record<string, unknown>) => void) | null = null;
     private _requestCounter = 0;
@@ -82,6 +115,10 @@ export class CliProcess implements vscode.Disposable {
         return this._sessionId;
     }
 
+    get isInitialized(): boolean {
+        return this._initialized;
+    }
+
     /** Config options received from the agent (e.g., model selector). */
     get configOptions(): ConfigOption[] {
         return this._configOptions;
@@ -96,11 +133,14 @@ export class CliProcess implements vscode.Disposable {
     }
 
     /**
-     * Performs the ACP initialization handshake and creates a new session.
+     * Performs the ACP initialization handshake.
+     * Safe to call again; a completed handshake is not repeated.
      */
-    async initializeAndCreateSession(workspacePath: string): Promise<string> {
-        _log.appendLine(`[ACP] Starting initialize + session/new for ${workspacePath}`);
-        // Step 1: initialize
+    async initialize(): Promise<void> {
+        if (this._initialized) {
+            return;
+        }
+        _log.appendLine('[ACP] Starting initialize');
         const initResponse = await this._sendRaw({
             jsonrpc: '2.0',
             id: this._nextId(),
@@ -111,8 +151,16 @@ export class CliProcess implements vscode.Disposable {
         if (initResponse.error) {
             throw new Error(`ACP initialize failed: ${initResponse.error.message}`);
         }
-        _log.appendLine(`[ACP] Initialize OK`);
-        // Step 2: session/new
+        this._initialized = true;
+        _log.appendLine('[ACP] Initialize OK');
+    }
+
+    /**
+     * Opens a new empty session on the already-initialized agent.
+     * The previous session stays saved on the CLI side.
+     */
+    async createSession(workspacePath: string): Promise<string> {
+        this._assertCanSwitchSession();
         const sessionResponse = await this._sendRaw({
             jsonrpc: '2.0',
             id: this._nextId(),
@@ -127,26 +175,109 @@ export class CliProcess implements vscode.Disposable {
             throw new Error(`ACP session/new failed: ${sessionResponse.error.message}`);
         }
 
-        const result = sessionResponse.result as Record<string, unknown> | undefined;
-        this._sessionId = (result?.sessionId as string) || null;
-        if (!this._sessionId) {
+        const result = (sessionResponse as unknown as { result?: Record<string, unknown> }).result;
+        const sessionId = (result?.sessionId as string) || '';
+        if (!sessionId) {
             throw new Error('ACP session/new did not return a sessionId');
         }
 
+        this._sessionId = sessionId;
+        this._applySessionConfig(result);
         _log.appendLine(`[ACP] Session created: ${this._sessionId}`);
+        return sessionId;
+    }
 
-        // V3 advertises the picker in configOptions. CLI 2.x puts the live
-        // catalog on result.models and does not send configOptions at all.
-        this._configOptions = this._parseConfigOptions(result);
-        if (!this._configOptions.some((option) => option.category === 'model')) {
-            const fromModels = this._parseModelsAsConfigOption(result);
-            if (fromModels) {
-                _log.appendLine(`[ACP] Model catalog from session.models: ${fromModels.options.length}`);
-                this._configOptions = [...this._configOptions, fromModels];
+    /**
+     * Performs the ACP initialization handshake and creates a new session.
+     */
+    async initializeAndCreateSession(workspacePath: string): Promise<string> {
+        await this.initialize();
+        return this.createSession(workspacePath);
+    }
+
+    /**
+     * Lists saved sessions for a working directory.
+     * Follows `nextCursor` until the agent has no further page.
+     */
+    async listSessions(cwd: string): Promise<SessionInfo[]> {
+        const byId = new Map<string, SessionInfo>();
+        let cursor: string | undefined;
+        for (let page = 0; page < 20; page++) {
+            const params: Record<string, unknown> = {};
+            if (cwd) {
+                params.cwd = cwd;
             }
+            if (cursor) {
+                params.cursor = cursor;
+            }
+            const response = await this._sendRaw({
+                jsonrpc: '2.0',
+                id: this._nextId(),
+                method: 'session/list',
+                params,
+            });
+            const result = (response as unknown as { result?: unknown }).result;
+            const pageResult = readSessionListPage(result);
+            for (const session of pageResult.sessions) {
+                if (!byId.has(session.sessionId)) {
+                    byId.set(session.sessionId, session);
+                }
+            }
+            if (!pageResult.nextCursor || pageResult.nextCursor === cursor) {
+                break;
+            }
+            cursor = pageResult.nextCursor;
         }
 
-        return this._sessionId;
+        return [...byId.values()].sort((a, b) => {
+            const at = a.updatedAt ? Date.parse(a.updatedAt) : 0;
+            const bt = b.updatedAt ? Date.parse(b.updatedAt) : 0;
+            return (Number.isNaN(bt) ? 0 : bt) - (Number.isNaN(at) ? 0 : at);
+        });
+    }
+
+    /**
+     * Loads a saved session and replays its history through `onUpdate`.
+     * The update handler must be registered before the request is sent:
+     * replay notifications arrive while `session/load` is still in flight.
+     */
+    async loadSession(
+        sessionId: string,
+        cwd: string,
+        onUpdate: (update: Record<string, unknown>) => void
+    ): Promise<void> {
+        this._assertCanSwitchSession();
+        this._promptActive = true;
+        this._onSessionUpdate = onUpdate;
+        try {
+            const response = await this._sendRaw({
+                jsonrpc: '2.0',
+                id: this._nextId(),
+                method: 'session/load',
+                params: {
+                    sessionId,
+                    cwd,
+                    mcpServers: [],
+                    additionalDirectories: [],
+                },
+            });
+            if (response.error) {
+                throw new Error(`ACP session/load failed: ${response.error.message}`);
+            }
+            this._sessionId = sessionId;
+            const result = (response as unknown as { result?: Record<string, unknown> }).result;
+            this._applySessionConfig(result);
+            _log.appendLine(`[ACP] Session loaded: ${sessionId}`);
+        } finally {
+            this._onSessionUpdate = null;
+            this._promptActive = false;
+        }
+    }
+
+    private _assertCanSwitchSession(): void {
+        if (this._promptActive) {
+            throw new Error('Wait for the current response to finish.');
+        }
     }
 
     /**
@@ -219,6 +350,21 @@ export class CliProcess implements vscode.Disposable {
             option.category === 'model' ? { ...option, currentValue: modelId } : option
         );
         return this._configOptions;
+    }
+
+    /**
+     * Keeps the advertised config options and, on CLI 2.x, fills the model
+     * picker from `result.models` when configOptions has no model entry.
+     */
+    private _applySessionConfig(result: Record<string, unknown> | undefined): void {
+        this._configOptions = this._parseConfigOptions(result);
+        if (!this._configOptions.some((option) => option.category === 'model')) {
+            const fromModels = this._parseModelsAsConfigOption(result);
+            if (fromModels) {
+                _log.appendLine(`[ACP] Model catalog from session.models: ${fromModels.options.length}`);
+                this._configOptions = [...this._configOptions, fromModels];
+            }
+        }
     }
 
     /**
@@ -300,10 +446,15 @@ export class CliProcess implements vscode.Disposable {
         if (!this._sessionId) {
             throw new Error('No active session. Call initializeAndCreateSession first.');
         }
+        if (this._promptActive) {
+            throw new Error('A response is still in progress.');
+        }
 
         _log.appendLine(`[ACP] sendPrompt: "${text.substring(0, 80)}..."`);
+        this._promptActive = true;
 
-        return new Promise<Record<string, unknown>>((resolve, reject) => {
+        try {
+            return await new Promise<Record<string, unknown>>((resolve, reject) => {
             if (!this._alive) {
                 reject(new Error('CLI process is not alive'));
                 return;
@@ -336,6 +487,9 @@ export class CliProcess implements vscode.Disposable {
                 },
             });
         });
+        } finally {
+            this._promptActive = false;
+        }
     }
 
     /**

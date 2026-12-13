@@ -20,6 +20,7 @@
     const sendBtn = document.getElementById('send-btn');
     const modelSelector = document.getElementById('model-selector');
     const clearChatBtn = document.getElementById('clear-chat-btn');
+    const sessionSelector = document.getElementById('session-selector');
     const contextRing = document.getElementById('context-ring');
     const contextUsageEl = document.getElementById('context-usage');
 
@@ -33,6 +34,7 @@
     let modelConfigId = null;
     /** @type {boolean} Guard to prevent model selector change events during programmatic updates */
     let updatingModelSelector = false;
+    let updatingSessions = false;
 
     // Placeholder until session/new returns models.availableModels.
     // The old hardcoded catalog stopped at Opus 4.6 and used ids the CLI rejects
@@ -54,7 +56,6 @@
         if (!text) {
             return;
         }
-        appendUserMessage(text);
         vscode.postMessage({ type: 'sendMessage', text: text });
         inputEl.value = '';
         autoResizeInput();
@@ -79,6 +80,20 @@
     if (startSpecBtn) {
         startSpecBtn.addEventListener('click', function () {
             vscode.postMessage({ type: 'startSpec' });
+        });
+    }
+
+    if (sessionSelector) {
+        sessionSelector.addEventListener('change', function () {
+            if (updatingSessions) {
+                return;
+            }
+            var value = sessionSelector.value;
+            if (value === '__new__') {
+                vscode.postMessage({ type: 'newSession' });
+                return;
+            }
+            vscode.postMessage({ type: 'selectSession', sessionId: value });
         });
     }
 
@@ -113,6 +128,15 @@
                 break;
             case 'clearChat':
                 handleClearChat();
+                break;
+            case 'restoreTranscript':
+                handleRestoreTranscript(msg.items);
+                break;
+            case 'userEcho':
+                appendUserMessage(msg.text || '');
+                break;
+            case 'sessions':
+                handleSessions(msg.currentSessionId, msg.sessions);
                 break;
             case 'contextUsage':
                 handleContextUsage(msg.usage);
@@ -172,13 +196,16 @@
             return;
         }
 
+        appendToolStatus(title, status);
+        scrollToBottom();
+    }
+
+    function appendToolStatus(title, status) {
         var icon = status === 'completed' ? '✓' : '⏳';
         var el = document.createElement('div');
         el.className = 'tool-status' + (status === 'completed' ? ' completed' : '');
         el.textContent = icon + ' ' + title;
         messagesEl.appendChild(el);
-
-        scrollToBottom();
     }
 
     /**
@@ -378,6 +405,84 @@
         messagesEl.innerHTML = '';
         currentAssistantMsg = null;
         streamBuffer = '';
+    }
+
+    function handleRestoreTranscript(items) {
+        messagesEl.innerHTML = '';
+        currentAssistantMsg = null;
+        streamBuffer = '';
+        var list = items || [];
+        for (var i = 0; i < list.length; i++) {
+            var item = list[i];
+            if (item.type === 'user') {
+                appendUserMessage(item.text || '');
+            } else if (item.type === 'assistant') {
+                var el = createMessageEl('assistant');
+                el.innerHTML = renderMarkdown(item.text || '');
+                addCopyButtons(el);
+            } else if (item.type === 'tool') {
+                appendToolStatus(item.title || '', item.status || '');
+            } else if (item.type === 'system') {
+                handleSystemMessage(item.text || '');
+            } else if (item.type === 'error') {
+                var errorEl = createMessageEl('error');
+                errorEl.innerHTML = '<span class="error-label">Error:</span> ' + escapeHtml(item.text || '');
+            }
+        }
+        scrollToBottom();
+    }
+
+    function sessionLabel(session) {
+        var title = session.title && String(session.title).trim()
+            ? String(session.title).trim()
+            : 'Untitled chat';
+        if (title.length > 48) {
+            title = title.slice(0, 46) + '…';
+        }
+        if (session.updatedAt) {
+            var date = new Date(session.updatedAt);
+            if (!isNaN(date.getTime())) {
+                title += ' · ' + date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+            }
+        }
+        return title;
+    }
+
+    function handleSessions(currentSessionId, sessions) {
+        if (!sessionSelector) {
+            return;
+        }
+        updatingSessions = true;
+        sessionSelector.innerHTML = '';
+
+        var newOpt = document.createElement('option');
+        newOpt.value = '__new__';
+        newOpt.textContent = 'New chat';
+        sessionSelector.appendChild(newOpt);
+
+        var seen = {};
+        var list = sessions || [];
+        for (var i = 0; i < list.length; i++) {
+            var session = list[i];
+            if (!session.sessionId || seen[session.sessionId]) {
+                continue;
+            }
+            seen[session.sessionId] = true;
+            var opt = document.createElement('option');
+            opt.value = session.sessionId;
+            opt.textContent = sessionLabel(session);
+            sessionSelector.appendChild(opt);
+        }
+
+        if (currentSessionId && !seen[currentSessionId]) {
+            var current = document.createElement('option');
+            current.value = currentSessionId;
+            current.textContent = 'Current chat';
+            sessionSelector.appendChild(current);
+        }
+
+        sessionSelector.value = currentSessionId || '__new__';
+        updatingSessions = false;
     }
 
     /**
