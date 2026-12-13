@@ -110,6 +110,22 @@ Make sure you have a file open in the editor before opening the chat panel. The 
 npx @vscode/vsce package
 ```
 
+## Installing the VSIX in Cursor
+
+### Command Palette
+
+1. Open the Command Palette (`Cmd+Shift+P` on macOS, `Ctrl+Shift+P` on Windows and Linux).
+2. Run **Extensions: Install from VSIX...** and select the `.vsix` file.
+3. Reload Cursor if prompted.
+
+### Terminal
+
+```bash
+cursor --install-extension ./kiro-vscode-extension-<version>.vsix
+```
+
+If `cursor` is not on your PATH, run **Shell Command: Install 'cursor' command in PATH** from the Command Palette, then open a new terminal.
+
 ## License
 
 [MIT](LICENSE.md)
