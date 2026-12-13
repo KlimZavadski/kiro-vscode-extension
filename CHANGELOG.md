@@ -6,12 +6,13 @@ All notable changes to the Kiro VS Code Extension will be documented in this fil
 
 ### Added
 
-- Session picker in the chat header. It lists previous chats for the workspace through `session/list` and opens one through `session/load`, replaying that chat's history.
+- Session picker in the chat header. It lists previous chats for the open workspace and opens one through `session/load`, replaying that chat's history.
 - Reopening the chat panel redraws the transcript of the session that is still running.
 - After VS Code restarts, the chat reloads the last session so the on-screen history matches the model context.
 
 ### Fixed
 
+- Session picker on CLI 2.x showed only New chat and Current chat. When `session/list` returns nothing, previous chats are read from `~/.kiro/sessions/cli/` for the open workspace. Choosing one still opens it through `session/load`.
 - Closing the chat kept the CLI session and its context, but the panel came back empty.
 - Start Spec did nothing while the chat panel had focus. The name and description fields closed immediately. They stay open until you confirm or cancel. If the command fails, the error shows in the chat.
 
