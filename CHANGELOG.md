@@ -2,6 +2,26 @@
 
 All notable changes to the Kiro VS Code Extension will be documented in this file.
 
+## [0.2.0] — 2026-12-13
+
+### Added
+
+- Session picker in the chat header. It lists previous chats for the workspace through `session/list` and opens one through `session/load`, replaying that chat's history.
+- Reopening the chat panel redraws the transcript of the session that is still running.
+- After VS Code restarts, the chat reloads the last session so the on-screen history matches the model context.
+
+### Fixed
+
+- Closing the chat kept the CLI session and its context, but the panel came back empty.
+- Start Spec did nothing while the chat panel had focus. The name and description fields closed immediately. They stay open until you confirm or cancel. If the command fails, the error shows in the chat.
+
+### Changed
+
+- The trash button starts a new chat. It clears the screen and opens a new CLI session, so the model context resets with it.
+- Header tooltips name the two actions: Start Spec, and New chat.
+- Spec and New chat use theme-colored icons, so they stay readable in a dark theme.
+- Extension tests launch the installed Cursor app instead of downloading VS Code.
+
 ## [0.1.4] — 2026-11-09
 
 ### Fixed
