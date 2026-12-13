@@ -133,11 +133,16 @@ body {
     border: none;
     border-radius: 3px;
     background: none;
-    color: var(--vscode-foreground, #ccc);
+    color: var(--vscode-icon-foreground, var(--vscode-foreground, #ccc));
     cursor: pointer;
-    font-size: 14px;
-    opacity: 0.7;
-    transition: opacity 0.15s, background-color 0.15s;
+    opacity: 0.9;
+    transition: opacity 0.15s, background-color 0.15s, color 0.15s;
+    flex-shrink: 0;
+}
+
+.clear-chat-btn svg,
+.header-icon-btn svg {
+    display: block;
     flex-shrink: 0;
 }
 
