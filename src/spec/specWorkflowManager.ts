@@ -68,6 +68,9 @@ export class SpecWorkflowManager {
             title: 'Spec Name',
             prompt: 'Enter a name for the new spec (used as folder name)',
             placeHolder: 'e.g. user-authentication',
+            // Chat webview still has focus after the click. Without this,
+            // VS Code treats that focus change as Cancel and the box closes at once.
+            ignoreFocusOut: true,
             validateInput: (value) => {
                 if (!value || !value.trim()) {
                     return 'Spec name is required';
@@ -88,6 +91,7 @@ export class SpecWorkflowManager {
             title: 'Spec Description',
             prompt: 'Describe what this spec should cover',
             placeHolder: 'e.g. Add user authentication with OAuth2 and JWT tokens',
+            ignoreFocusOut: true,
         });
 
         if (description === undefined) {
@@ -357,6 +361,7 @@ export class SpecWorkflowManager {
                 title: 'New Spec Name',
                 prompt: 'Enter a new name for the spec',
                 value: `${specName}-2`,
+                ignoreFocusOut: true,
                 validateInput: (value) => {
                     if (!value || !value.trim()) {
                         return 'Spec name is required';

@@ -41,7 +41,7 @@ export class CommandRegistry implements vscode.Disposable {
                 if (this._guardCliAvailable()) {
                     return;
                 }
-                this._specWorkflowManager.startWorkflow();
+                return this._specWorkflowManager.startWorkflow();
             }),
 
             vscode.commands.registerCommand('kiro.restartCli', () => {

@@ -702,7 +702,15 @@ export class ChatPanelProvider implements vscode.Disposable {
                 this._onSpecCancel?.();
                 break;
             case 'startSpec':
-                vscode.commands.executeCommand('kiro.startSpec');
+                try {
+                    await vscode.commands.executeCommand('kiro.startSpec');
+                } catch (err) {
+                    const errorMessage = err instanceof Error ? err.message : 'Unknown error';
+                    this._postMessage({
+                        type: 'error',
+                        message: `Start Spec failed: ${errorMessage}`,
+                    });
+                }
                 break;
             case 'clearChat':
                 // The trash button starts a real session, so the model context
