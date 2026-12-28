@@ -11,6 +11,7 @@ import { execFile } from 'child_process';
 import * as pathModule from 'path';
 import * as fs from 'fs';
 import { CliProcess } from './cliProcess';
+import { acpSpawnArgs, parseKiroCliMajor } from './cliVersion';
 import { CliState } from '../types';
 
 export interface CliManagerOptions {
@@ -21,6 +22,7 @@ export interface CliManagerOptions {
 export class CliManager implements vscode.Disposable {
     private _state: CliState = { status: 'not_found' };
     private _resolvedCliPath: string | null = null;
+    private _cliMajor: number | null = null;
     private _process: CliProcess | null = null;
     private readonly _options: CliManagerOptions;
     private _isReconnecting = false;
@@ -46,6 +48,11 @@ export class CliManager implements vscode.Disposable {
     /** Returns the resolved CLI path, or null if not yet resolved. */
     get resolvedCliPath(): string | null {
         return this._resolvedCliPath;
+    }
+
+    /** Major version from `kiro-cli --version`, or null when unknown. */
+    get cliMajorVersion(): number | null {
+        return this._cliMajor;
     }
 
     /**
@@ -74,6 +81,7 @@ export class CliManager implements vscode.Disposable {
     async resolveCliPath(): Promise<string | null> {
         if (this._options.cliPath) {
             this._resolvedCliPath = this._options.cliPath;
+            await this._probeCliVersion(this._resolvedCliPath);
             this._setState({ status: 'ready', cliPath: this._resolvedCliPath });
             return this._resolvedCliPath;
         }
@@ -83,6 +91,7 @@ export class CliManager implements vscode.Disposable {
             const path = await this._which('kiro-cli');
             if (path) {
                 this._resolvedCliPath = path;
+                await this._probeCliVersion(path);
                 this._setState({ status: 'ready', cliPath: path });
                 return path;
             }
@@ -95,6 +104,7 @@ export class CliManager implements vscode.Disposable {
             const profilePath = await this._findViaShellProfile('kiro-cli');
             if (profilePath) {
                 this._resolvedCliPath = profilePath;
+                await this._probeCliVersion(profilePath);
                 this._setState({ status: 'ready', cliPath: profilePath });
                 return profilePath;
             }
@@ -221,7 +231,11 @@ export class CliManager implements vscode.Disposable {
         }
 
         const workspacePath = this._getWorkspacePath();
-        const cliProcess = new CliProcess(cliPath, workspacePath);
+        if (this._cliMajor === null) {
+            await this._probeCliVersion(cliPath);
+        }
+        const extraAcp = acpSpawnArgs(this._cliMajor);
+        const cliProcess = new CliProcess(cliPath, workspacePath, { acpArgs: extraAcp });
         this._process = cliProcess;
 
         // Listen for unexpected exits (Requirement 3.3)
@@ -410,6 +424,19 @@ export class CliManager implements vscode.Disposable {
         }
 
         return null;
+    }
+
+    private async _probeCliVersion(cliPath: string): Promise<void> {
+        const versionOutput = await new Promise<string>((resolve) => {
+            execFile(cliPath, ['--version'], { timeout: 10000 }, (error, stdout, stderr) => {
+                if (error) {
+                    resolve('');
+                    return;
+                }
+                resolve((stdout || stderr || '').trim());
+            });
+        });
+        this._cliMajor = parseKiroCliMajor(versionOutput);
     }
 
     /**

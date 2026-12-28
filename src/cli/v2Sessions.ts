@@ -77,7 +77,7 @@ function sessionFromMeta(parsed: unknown, fileName: string): SessionInfo | undef
         : typeof row.updatedAt === 'string'
             ? row.updatedAt
             : undefined;
-    return { sessionId, title, cwd, updatedAt };
+    return { sessionId, title, cwd, updatedAt, source: 'v2' };
 }
 
 function normalizeCwd(value: string): string {

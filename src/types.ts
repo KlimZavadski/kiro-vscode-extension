@@ -68,12 +68,16 @@ export type TranscriptItem =
     | { type: 'system'; text: string }
     | { type: 'error'; text: string };
 
-/** A saved CLI session returned by `session/list`. */
+/** Where a listed chat came from (ACP list vs CLI 2 files on disk). */
+export type SessionSource = 'v2' | 'v3';
+
+/** A saved CLI session returned by `session/list` or the v2 session index. */
 export interface SessionInfo {
     sessionId: string;
     title?: string;
     cwd?: string;
     updatedAt?: string;
+    source?: SessionSource;
 }
 
 // ---------------------------------------------------------------------------

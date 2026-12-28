@@ -23,6 +23,17 @@ interface PendingRequest {
     reject: (error: Error) => void;
 }
 
+/** True when `initialize` advertises `session/list`. */
+export function readSupportsSessionList(initResponse: AcpResponse): boolean {
+    const result = (initResponse as unknown as { result?: Record<string, unknown> }).result;
+    const caps = result?.agentCapabilities as Record<string, unknown> | undefined;
+    const sessionCaps = caps?.sessionCapabilities as Record<string, unknown> | undefined;
+    if (sessionCaps?.list !== undefined && sessionCaps.list !== null) {
+        return true;
+    }
+    return false;
+}
+
 /**
  * Reads one `session/list` result page. Unknown fields are ignored.
  */
@@ -46,16 +57,27 @@ export function readSessionListPage(result: unknown): { sessions: SessionInfo[];
             title: typeof row.title === 'string' ? row.title : undefined,
             cwd: typeof row.cwd === 'string' ? row.cwd : undefined,
             updatedAt: typeof row.updatedAt === 'string' ? row.updatedAt : undefined,
+            source: 'v3',
         });
     }
     const nextCursor = typeof record.nextCursor === 'string' && record.nextCursor
         ? record.nextCursor
         : undefined;
-    return { sessions, nextCursor };
+    if (nextCursor) {
+        return { sessions, nextCursor };
+    }
+    return { sessions };
+}
+
+export interface CliProcessOptions {
+    /** Extra arguments after `acp`, e.g. `--agent-engine=v3` on CLI 3.x. */
+    acpArgs?: string[];
 }
 
 export class CliProcess implements vscode.Disposable {
     private readonly _process: ChildProcess;
+    private readonly _agentHarness: 'v2' | 'v3';
+    private _supportsSessionList = false;
     private _alive: boolean = false;
     private readonly _pendingRequests = new Map<string, PendingRequest>();
     private _stdoutBuffer: string = '';
@@ -70,9 +92,12 @@ export class CliProcess implements vscode.Disposable {
     private readonly _onDidExit = new vscode.EventEmitter<ExitInfo>();
     public readonly onDidExit: vscode.Event<ExitInfo> = this._onDidExit.event;
 
-    constructor(cliPath: string, workspacePath: string) {
-        _log.appendLine(`[CliProcess] Spawning: ${cliPath} acp (cwd: ${workspacePath})`);
-        this._process = spawn(cliPath, ['acp'], {
+    constructor(cliPath: string, workspacePath: string, options?: CliProcessOptions) {
+        const acpArgs = options?.acpArgs ?? [];
+        this._agentHarness = acpArgs.includes('--agent-engine=v3') ? 'v3' : 'v2';
+        const spawnArgs = ['acp', ...acpArgs];
+        _log.appendLine(`[CliProcess] Spawning: ${cliPath} ${spawnArgs.join(' ')} (cwd: ${workspacePath})`);
+        this._process = spawn(cliPath, spawnArgs, {
             cwd: workspacePath,
             stdio: ['pipe', 'pipe', 'pipe'],
         });
@@ -119,6 +144,18 @@ export class CliProcess implements vscode.Disposable {
         return this._initialized;
     }
 
+    get agentHarness(): 'v2' | 'v3' {
+        return this._agentHarness;
+    }
+
+    get isV3Harness(): boolean {
+        return this._agentHarness === 'v3';
+    }
+
+    get supportsSessionList(): boolean {
+        return this._supportsSessionList;
+    }
+
     /** Config options received from the agent (e.g., model selector). */
     get configOptions(): ConfigOption[] {
         return this._configOptions;
@@ -145,14 +182,24 @@ export class CliProcess implements vscode.Disposable {
             jsonrpc: '2.0',
             id: this._nextId(),
             method: 'initialize',
-            params: { protocolVersion: '2025-01-01' },
+            params: {
+                protocolVersion: 1,
+                clientCapabilities: {},
+                clientInfo: {
+                    name: 'kiro-vscode-extension',
+                    version: '0.3.0',
+                },
+            },
         });
 
         if (initResponse.error) {
             throw new Error(`ACP initialize failed: ${initResponse.error.message}`);
         }
+        this._supportsSessionList = readSupportsSessionList(initResponse);
         this._initialized = true;
-        _log.appendLine('[ACP] Initialize OK');
+        _log.appendLine(
+            `[ACP] Initialize OK (harness=${this._agentHarness}, sessionList=${this._supportsSessionList})`,
+        );
     }
 
     /**

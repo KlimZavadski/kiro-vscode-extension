@@ -2,6 +2,12 @@
 
 All notable changes to the Kiro VS Code Extension will be documented in this file.
 
+## [0.3.0] — 2026-12-20
+
+### Added
+
+- Kiro CLI 3 support: the extension runs `kiro-cli acp --agent-engine=v3` when the installed CLI is 3.x, negotiates ACP protocol version 1, and merges V3 `session/list` results with legacy CLI 2 chats from `~/.kiro/sessions/cli/`. Legacy chats are labeled **CLI 2 (terminal)**; selecting one on a V3 server shows `kiro-cli --v2 --resume-id <id>` instead of loading in the panel.
+
 ## [0.2.0] — 2026-12-13
 
 ### Added

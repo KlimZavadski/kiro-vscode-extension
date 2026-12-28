@@ -6,7 +6,9 @@ import * as assert from 'assert';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { readSessionListPage } from '../../cli/cliProcess';
+import { readSessionListPage, readSupportsSessionList } from '../../cli/cliProcess';
+import { mergeSessionCatalog, isLegacyV2SessionId } from '../../cli/sessionCatalog';
+import { parseKiroCliMajor, acpSpawnArgs } from '../../cli/cliVersion';
 import { readV2Sessions } from '../../cli/v2Sessions';
 
 suite('readSessionListPage', () => {
@@ -32,6 +34,7 @@ suite('readSessionListPage', () => {
                 title: 'Fix the header',
                 cwd: '/work/kiro',
                 updatedAt: '2026-12-13T10:00:00Z',
+                source: 'v3',
             },
         ]);
         assert.strictEqual(page.nextCursor, 'page-2');
@@ -40,6 +43,58 @@ suite('readSessionListPage', () => {
     test('returns an empty page for an unexpected payload', () => {
         assert.deepStrictEqual(readSessionListPage(undefined), { sessions: [] });
         assert.deepStrictEqual(readSessionListPage({ sessions: 'nope' }), { sessions: [] });
+    });
+
+    test('reads session list capability from initialize', () => {
+        assert.strictEqual(
+            readSupportsSessionList({
+                result: { agentCapabilities: { sessionCapabilities: { list: {} } } },
+            } as never),
+            true,
+        );
+        assert.strictEqual(readSupportsSessionList({ result: {} } as never), false);
+    });
+});
+
+suite('cliVersion', () => {
+    test('parses Kiro CLI versions and ignores Node-style versions', () => {
+        assert.strictEqual(parseKiroCliMajor('2.37.1'), 2);
+        assert.strictEqual(parseKiroCliMajor('kiro-cli version 3.13.0'), 3);
+        assert.strictEqual(parseKiroCliMajor('v20.11.0'), null);
+    });
+
+    test('adds V3 engine flag only for CLI 3.x', () => {
+        assert.deepStrictEqual(acpSpawnArgs(2), ['acp']);
+        assert.deepStrictEqual(acpSpawnArgs(3), ['acp', '--agent-engine=v3']);
+        assert.deepStrictEqual(acpSpawnArgs(null), ['acp']);
+    });
+});
+
+suite('sessionCatalog', () => {
+    test('merges list and v2 files on V3', () => {
+        const merged = mergeSessionCatalog(
+            [{ sessionId: 'sess_new', title: 'v3 chat', updatedAt: '2026-12-20T10:00:00Z', source: 'v3' }],
+            [{ sessionId: '8d760242-09d3-4d48-9141-375deb0ef4dd', title: 'legacy', updatedAt: '2026-12-19T10:00:00Z', source: 'v2' }],
+            { includeV2FilesWhenListNonempty: true },
+        );
+        assert.strictEqual(merged.length, 2);
+        assert.strictEqual(merged[0].sessionId, 'sess_new');
+        assert.strictEqual(merged[1].source, 'v2');
+    });
+
+    test('uses v2 files only when list is empty on V2', () => {
+        const merged = mergeSessionCatalog(
+            [],
+            [{ sessionId: 'legacy', source: 'v2' }],
+            { includeV2FilesWhenListNonempty: false },
+        );
+        assert.strictEqual(merged.length, 1);
+        assert.strictEqual(merged[0].sessionId, 'legacy');
+    });
+
+    test('recognizes legacy v2 session ids', () => {
+        assert.strictEqual(isLegacyV2SessionId('fa48427f-2524-45d6-867c-273b966d7aeb'), true);
+        assert.strictEqual(isLegacyV2SessionId('sess_abc'), false);
     });
 });
 
@@ -83,12 +138,14 @@ suite('readV2Sessions', () => {
                     title: 'weather in Warsaw',
                     cwd: '/work/mobile',
                     updatedAt: '2026-12-13T10:00:00Z',
+                    source: 'v2',
                 },
                 {
                     sessionId: 'older',
                     title: 'older chat',
                     cwd: '/work/mobile/',
                     updatedAt: '2026-12-12T10:00:00Z',
+                    source: 'v2',
                 },
             ]);
         } finally {

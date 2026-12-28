@@ -13,6 +13,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { CliManager } from '../cli/cliManager';
 import type { CliProcess } from '../cli/cliProcess';
+import { isLegacyV2SessionId, mergeSessionCatalog } from '../cli/sessionCatalog';
 import { readV2Sessions } from '../cli/v2Sessions';
 import { WorkspaceContextProvider } from '../context/workspaceContextProvider';
 import type { ExtToWebviewMessage, WebviewToExtMessage, ContextUsage, TranscriptItem, SessionInfo } from '../types';
@@ -439,6 +440,16 @@ export class ChatPanelProvider implements vscode.Disposable {
         try {
             await this._runExclusive(async () => {
                 const proc = await this._cliManager.ensureAgent();
+                if (proc.isV3Harness && isLegacyV2SessionId(sessionId)) {
+                    this._postMessage({
+                        type: 'systemMessage',
+                        message:
+                            'This chat was saved by Kiro CLI 2.x. Open it in the terminal:\n\n'
+                            + `kiro-cli --v2 --resume-id ${sessionId}`,
+                    });
+                    await this._publishSessions(proc);
+                    return;
+                }
                 await this._loadSessionIntoUi(proc, sessionId);
                 await this._publishSessions(proc);
             });
@@ -515,13 +526,15 @@ export class ChatPanelProvider implements vscode.Disposable {
                 listError = err instanceof Error ? err.message : 'unknown error';
             }
         }
-        if (sessions.length === 0) {
-            const fromDisk = await readV2Sessions(workspacePath);
-            if (fromDisk.length > 0) {
-                sessions = fromDisk;
-                listError = undefined;
-                _log.appendLine(`[sessions] Using ${fromDisk.length} v2 session file(s) for ${workspacePath}`);
-            }
+        const fromDisk = await readV2Sessions(workspacePath);
+        sessions = mergeSessionCatalog(sessions, fromDisk, {
+            includeV2FilesWhenListNonempty: proc.isV3Harness,
+        });
+        if (sessions.length > 0) {
+            listError = undefined;
+            _log.appendLine(
+                `[sessions] ${sessions.length} chat(s) for ${workspacePath} (harness=${proc.agentHarness})`,
+            );
         }
         if (listError && !this._announcedListError) {
             this._announcedListError = true;

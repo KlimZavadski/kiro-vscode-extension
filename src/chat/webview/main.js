@@ -445,6 +445,9 @@
                 title += ' · ' + date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
             }
         }
+        if (session.source === 'v2') {
+            title += ' · CLI 2 (terminal)';
+        }
         return title;
     }
 
