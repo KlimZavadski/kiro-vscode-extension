@@ -9,6 +9,7 @@
 import * as vscode from 'vscode';
 import { spawn, ChildProcess } from 'child_process';
 import type { AcpRequest, AcpResponse, ConfigOption, SessionInfo } from '../types';
+import { resolveAcpSpawnArgs } from './cliVersion';
 
 /** Shared output channel for ACP protocol debugging */
 const _log = vscode.window.createOutputChannel('Kiro ACP');
@@ -88,14 +89,14 @@ export class CliProcess implements vscode.Disposable {
     private _onMetadata: ((metadata: Record<string, unknown>) => void) | null = null;
     private _requestCounter = 0;
     private _configOptions: ConfigOption[] = [];
+    private _stderrTail = '';
 
     private readonly _onDidExit = new vscode.EventEmitter<ExitInfo>();
     public readonly onDidExit: vscode.Event<ExitInfo> = this._onDidExit.event;
 
     constructor(cliPath: string, workspacePath: string, options?: CliProcessOptions) {
-        const acpArgs = options?.acpArgs ?? [];
-        this._agentHarness = acpArgs.includes('--agent-engine=v3') ? 'v3' : 'v2';
-        const spawnArgs = ['acp', ...acpArgs];
+        const spawnArgs = resolveAcpSpawnArgs(options?.acpArgs);
+        this._agentHarness = spawnArgs.includes('--agent-engine=v3') ? 'v3' : 'v2';
         _log.appendLine(`[CliProcess] Spawning: ${cliPath} ${spawnArgs.join(' ')} (cwd: ${workspacePath})`);
         this._process = spawn(cliPath, spawnArgs, {
             cwd: workspacePath,
@@ -110,14 +111,18 @@ export class CliProcess implements vscode.Disposable {
         });
 
         this._process.stderr?.on('data', (data: Buffer) => {
-            _log.appendLine(`[stderr] ${data.toString().substring(0, 200)}`);
+            const text = data.toString();
+            this._stderrTail = (this._stderrTail + text).slice(-500);
+            _log.appendLine(`[stderr] ${text.substring(0, 200)}`);
         });
 
         this._process.on('exit', (code, signal) => {
             _log.appendLine(`[CliProcess] Exited: code=${code}, signal=${signal}`);
             this._alive = false;
+            const stderr = this._stderrTail.trim();
+            const detail = stderr ? `: ${stderr.split('\n')[0]}` : '';
             this._rejectAllPending(
-                new Error(`CLI process exited with code ${code}, signal ${signal}`)
+                new Error(`CLI process exited with code ${code}, signal ${signal}${detail}`)
             );
             this._onDidExit.fire({
                 code: code ?? null,
@@ -187,7 +192,7 @@ export class CliProcess implements vscode.Disposable {
                 clientCapabilities: {},
                 clientInfo: {
                     name: 'kiro-vscode-extension',
-                    version: '0.3.0',
+                    version: '0.3.1',
                 },
             },
         });

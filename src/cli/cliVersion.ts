@@ -29,3 +29,18 @@ export function acpSpawnArgs(cliMajor: number | null): string[] {
     }
     return args;
 }
+
+/**
+ * Normalizes spawn argv for `kiro-cli`. Accepts either the full argv from
+ * `acpSpawnArgs` or extra flags after `acp`. Never emits a second `acp`
+ * token: CLI 3.14 exits with code 2 on `kiro-cli acp acp`.
+ */
+export function resolveAcpSpawnArgs(acpArgs?: string[]): string[] {
+    if (!acpArgs || acpArgs.length === 0) {
+        return ['acp'];
+    }
+    if (acpArgs[0] === 'acp') {
+        return [...acpArgs];
+    }
+    return ['acp', ...acpArgs];
+}

@@ -234,8 +234,8 @@ export class CliManager implements vscode.Disposable {
         if (this._cliMajor === null) {
             await this._probeCliVersion(cliPath);
         }
-        const extraAcp = acpSpawnArgs(this._cliMajor);
-        const cliProcess = new CliProcess(cliPath, workspacePath, { acpArgs: extraAcp });
+        const spawnArgs = acpSpawnArgs(this._cliMajor);
+        const cliProcess = new CliProcess(cliPath, workspacePath, { acpArgs: spawnArgs });
         this._process = cliProcess;
 
         // Listen for unexpected exits (Requirement 3.3)

@@ -8,7 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { readSessionListPage, readSupportsSessionList } from '../../cli/cliProcess';
 import { mergeSessionCatalog, isLegacyV2SessionId } from '../../cli/sessionCatalog';
-import { parseKiroCliMajor, acpSpawnArgs } from '../../cli/cliVersion';
+import { parseKiroCliMajor, acpSpawnArgs, resolveAcpSpawnArgs } from '../../cli/cliVersion';
 import { readV2Sessions } from '../../cli/v2Sessions';
 
 suite('readSessionListPage', () => {
@@ -67,6 +67,13 @@ suite('cliVersion', () => {
         assert.deepStrictEqual(acpSpawnArgs(2), ['acp']);
         assert.deepStrictEqual(acpSpawnArgs(3), ['acp', '--agent-engine=v3']);
         assert.deepStrictEqual(acpSpawnArgs(null), ['acp']);
+    });
+
+    test('does not prepend a second acp token to spawn argv', () => {
+        assert.deepStrictEqual(resolveAcpSpawnArgs(acpSpawnArgs(3)), ['acp', '--agent-engine=v3']);
+        assert.deepStrictEqual(resolveAcpSpawnArgs(acpSpawnArgs(2)), ['acp']);
+        assert.deepStrictEqual(resolveAcpSpawnArgs(['--agent-engine=v3']), ['acp', '--agent-engine=v3']);
+        assert.deepStrictEqual(resolveAcpSpawnArgs(), ['acp']);
     });
 });
 

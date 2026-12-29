@@ -406,6 +406,9 @@ export class ChatPanelProvider implements vscode.Disposable {
             if (proc.sessionId) {
                 return;
             }
+            if (proc.isV3Harness && isLegacyV2SessionId(saved)) {
+                return;
+            }
             await this._loadSessionIntoUi(proc, saved);
         });
     }

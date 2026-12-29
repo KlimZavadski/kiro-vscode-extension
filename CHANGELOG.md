@@ -2,6 +2,13 @@
 
 All notable changes to the Kiro VS Code Extension will be documented in this file.
 
+## [0.3.1] — 2026-12-28
+
+### Fixed
+
+- CLI 3.14 exited immediately with code 2 because the ACP process was started as `kiro-cli acp acp --agent-engine=v3`. The server now starts as `kiro-cli acp --agent-engine=v3`.
+- Restoring a saved CLI 2 session id on a V3 server no longer blocks opening the chat.
+
 ## [0.3.0] — 2026-12-20
 
 ### Added
