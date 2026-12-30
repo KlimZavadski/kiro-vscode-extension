@@ -6,7 +6,7 @@ import * as assert from 'assert';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { readSessionListPage, readSupportsSessionList } from '../../cli/cliProcess';
+import { parseConfigOptions, readSessionListPage, readSupportsSessionList } from '../../cli/cliProcess';
 import { mergeSessionCatalog, isLegacyV2SessionId } from '../../cli/sessionCatalog';
 import { parseKiroCliMajor, acpSpawnArgs, resolveAcpSpawnArgs } from '../../cli/cliVersion';
 import { readV2Sessions } from '../../cli/v2Sessions';
@@ -53,6 +53,76 @@ suite('readSessionListPage', () => {
             true,
         );
         assert.strictEqual(readSupportsSessionList({ result: {} } as never), false);
+    });
+});
+
+suite('parseConfigOptions', () => {
+    test('reads the V3 model catalog from a config_option_update payload', () => {
+        const options = parseConfigOptions({
+            sessionUpdate: 'config_option_update',
+            configOptions: [
+                {
+                    type: 'select',
+                    id: 'model',
+                    name: 'Model',
+                    category: 'model',
+                    currentValue: 'auto',
+                    options: [
+                        { value: 'auto', name: 'Auto' },
+                        { value: 'claude-sonnet-5.5', name: 'Claude Sonnet 5.5' },
+                        { value: 'gpt-5.6-sol', name: 'GPT-5.6 Sol' },
+                    ],
+                },
+            ],
+        });
+
+        assert.strictEqual(options.length, 1);
+        assert.strictEqual(options[0].category, 'model');
+        assert.deepStrictEqual(
+            options[0].options.map((entry) => entry.value),
+            ['auto', 'claude-sonnet-5.5', 'gpt-5.6-sol'],
+        );
+    });
+
+    test('treats a model option without category as the model picker', () => {
+        const options = parseConfigOptions({
+            configOptions: [
+                {
+                    id: 'model',
+                    currentValue: 'auto',
+                    options: [{ value: 'auto', name: 'Auto' }],
+                },
+            ],
+        });
+
+        assert.strictEqual(options[0].category, 'model');
+    });
+
+    test('flattens grouped model values', () => {
+        const options = parseConfigOptions({
+            configOptions: [
+                {
+                    id: 'model',
+                    category: 'model',
+                    currentValue: 'claude-opus-5.5',
+                    options: [
+                        {
+                            group: 'recommended',
+                            name: 'Recommended',
+                            options: [
+                                { value: 'claude-opus-5.5', name: 'Claude Opus 5.5' },
+                                { value: 'claude-sonnet-5.5', name: 'Claude Sonnet 5.5' },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        });
+
+        assert.deepStrictEqual(
+            options[0].options.map((entry) => entry.value),
+            ['claude-opus-5.5', 'claude-sonnet-5.5'],
+        );
     });
 });
 

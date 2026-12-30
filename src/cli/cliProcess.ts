@@ -24,6 +24,64 @@ interface PendingRequest {
     reject: (error: Error) => void;
 }
 
+/**
+ * Parses ACP `configOptions` from a `session/new`, `session/load`, or
+ * `config_option_update` payload. Grouped select values are flattened.
+ */
+export function parseConfigOptions(result: Record<string, unknown> | undefined): ConfigOption[] {
+    if (!result?.configOptions || !Array.isArray(result.configOptions)) {
+        return [];
+    }
+
+    try {
+        const arr = result.configOptions as Array<Record<string, unknown>>;
+        return arr.map((option) => {
+            const id = (option.id as string) || '';
+            const category = (option.category as string) || (id === 'model' ? 'model' : '');
+            return {
+                id,
+                name: (option.name as string) || id,
+                description: (option.description as string) || '',
+                category,
+                currentValue: option.currentValue === undefined || option.currentValue === null
+                    ? ''
+                    : String(option.currentValue),
+                options: flattenSelectOptions(option.options),
+            };
+        });
+    } catch {
+        return [];
+    }
+}
+
+function flattenSelectOptions(raw: unknown): ConfigOption['options'] {
+    if (!Array.isArray(raw)) {
+        return [];
+    }
+
+    const options: ConfigOption['options'] = [];
+    for (const entry of raw) {
+        if (!entry || typeof entry !== 'object') {
+            continue;
+        }
+        const row = entry as Record<string, unknown>;
+        if (Array.isArray(row.options) && (row.value === undefined || row.value === null)) {
+            options.push(...flattenSelectOptions(row.options));
+            continue;
+        }
+        const value = (row.value as string) || '';
+        if (!value) {
+            continue;
+        }
+        options.push({
+            value,
+            name: (row.name as string) || value,
+            description: (row.description as string) || '',
+        });
+    }
+    return options;
+}
+
 /** True when `initialize` advertises `session/list`. */
 export function readSupportsSessionList(initResponse: AcpResponse): boolean {
     const result = (initResponse as unknown as { result?: Record<string, unknown> }).result;
@@ -86,6 +144,7 @@ export class CliProcess implements vscode.Disposable {
     private _initialized = false;
     private _promptActive = false;
     private _onSessionUpdate: ((update: Record<string, unknown>) => void) | null = null;
+    private _onIdleSessionUpdate: ((update: Record<string, unknown>) => void) | null = null;
     private _onMetadata: ((metadata: Record<string, unknown>) => void) | null = null;
     private _requestCounter = 0;
     private _configOptions: ConfigOption[] = [];
@@ -175,6 +234,14 @@ export class CliProcess implements vscode.Disposable {
     }
 
     /**
+     * Receives `session/update` notifications that arrive while no prompt or
+     * session load is in flight. CLI V3 sends the full model catalog this way.
+     */
+    set onIdleSessionUpdate(handler: ((update: Record<string, unknown>) => void) | null) {
+        this._onIdleSessionUpdate = handler;
+    }
+
+    /**
      * Performs the ACP initialization handshake.
      * Safe to call again; a completed handshake is not repeated.
      */
@@ -192,7 +259,7 @@ export class CliProcess implements vscode.Disposable {
                 clientCapabilities: {},
                 clientInfo: {
                     name: 'kiro-vscode-extension',
-                    version: '0.3.1',
+                    version: '0.3.2',
                 },
             },
         });
@@ -373,7 +440,7 @@ export class CliProcess implements vscode.Disposable {
         }
 
         const result = response.result as Record<string, unknown> | undefined;
-        const updated = this._parseConfigOptions(result);
+        const updated = parseConfigOptions(result);
         if (updated.length > 0) {
             this._configOptions = updated;
         }
@@ -409,13 +476,36 @@ export class CliProcess implements vscode.Disposable {
      * picker from `result.models` when configOptions has no model entry.
      */
     private _applySessionConfig(result: Record<string, unknown> | undefined): void {
-        this._configOptions = this._parseConfigOptions(result);
-        if (!this._configOptions.some((option) => option.category === 'model')) {
+        const parsed = parseConfigOptions(result);
+        if (parsed.length > 0) {
+            this._configOptions = parsed;
+        }
+        if (!this._configOptions.some((option) => option.category === 'model' || option.id === 'model')) {
             const fromModels = this._parseModelsAsConfigOption(result);
             if (fromModels) {
                 _log.appendLine(`[ACP] Model catalog from session.models: ${fromModels.options.length}`);
                 this._configOptions = [...this._configOptions, fromModels];
             }
+        }
+    }
+
+    /**
+     * CLI V3 can publish the full model list after `session/new` or
+     * `session/load` has already returned. Keep that catalog on the process.
+     */
+    private _ingestConfigOptionUpdate(update: Record<string, unknown>): void {
+        const kind = update.sessionUpdate;
+        if (kind !== 'config_option_update' && kind !== 'config_options_update') {
+            return;
+        }
+        const parsed = parseConfigOptions(update);
+        if (parsed.length === 0) {
+            return;
+        }
+        this._configOptions = parsed;
+        const model = parsed.find((option) => option.category === 'model' || option.id === 'model');
+        if (model) {
+            _log.appendLine(`[ACP] Model catalog from config_option_update: ${model.options.length}`);
         }
     }
 
@@ -453,37 +543,6 @@ export class CliProcess implements vscode.Disposable {
             currentValue: (models.currentModelId as string) || options[0].value,
             options,
         };
-    }
-
-    /**
-     * Parses configOptions from an ACP response result object.
-     */
-    private _parseConfigOptions(result: Record<string, unknown> | undefined): ConfigOption[] {
-        if (!result?.configOptions) {
-            return [];
-        }
-
-        try {
-            const arr = result.configOptions as Array<Record<string, unknown>>;
-            return arr.map((o) => {
-                const options = (o.options as Array<Record<string, unknown>> || []).map((opt) => ({
-                    value: (opt.value as string) || '',
-                    name: (opt.name as string) || (opt.value as string) || '',
-                    description: (opt.description as string) || '',
-                }));
-                return {
-                    id: (o.id as string) || '',
-                    name: (o.name as string) || (o.id as string) || '',
-                    description: (o.description as string) || '',
-                    category: (o.category as string) || '',
-                    currentValue: (o.currentValue as string) || '',
-                    options,
-                };
-            });
-        } catch {
-            _log.appendLine('[ACP] Failed to parse configOptions');
-            return [];
-        }
     }
 
     /**
@@ -644,10 +703,18 @@ export class CliProcess implements vscode.Disposable {
         if (!id && method) {
             if (method === 'session/update') {
                 const params = parsed.params as Record<string, unknown> | undefined;
-                if (params?.update && this._onSessionUpdate) {
+                if (params?.update) {
                     const update = params.update as Record<string, unknown>;
-                    _log.appendLine(`[ACP] session/update: ${update.sessionUpdate}`);
-                    this._onSessionUpdate(update);
+                    this._ingestConfigOptionUpdate(update);
+                    if (this._onSessionUpdate) {
+                        _log.appendLine(`[ACP] session/update: ${update.sessionUpdate}`);
+                        this._onSessionUpdate(update);
+                    } else if (this._onIdleSessionUpdate) {
+                        _log.appendLine(`[ACP] session/update: ${update.sessionUpdate}`);
+                        this._onIdleSessionUpdate(update);
+                    } else {
+                        _log.appendLine(`[ACP] session/update but no handler or no params.update`);
+                    }
                 } else {
                     _log.appendLine(`[ACP] session/update but no handler or no params.update`);
                 }

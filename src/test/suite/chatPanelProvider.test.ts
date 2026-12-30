@@ -45,6 +45,7 @@ suite('ChatPanelProvider - Retry Logic', () => {
             webview: fakeWebview,
             reveal: sandbox.stub(),
             onDidDispose: sandbox.stub(),
+            onDidChangeViewState: sandbox.stub(),
             dispose: sandbox.stub(),
         };
 
@@ -53,6 +54,10 @@ suite('ChatPanelProvider - Retry Logic', () => {
         // Stub fs.readFileSync to return minimal HTML
         const fsModule = require('fs');
         sandbox.stub(fsModule, 'readFileSync').returns('<html></html>');
+
+        cliManager.getProcess.returns(null);
+        cliManager.getWorkspacePath.returns('/fake/workspace');
+        cliManager.ensureAgent.resolves(undefined as never);
 
         const extensionUri = vscode.Uri.file('/fake/extension');
         provider = new ChatPanelProvider(
@@ -212,6 +217,54 @@ suite('ChatPanelProvider - Retry Logic', () => {
         assert.ok(
             items.some((item) => item.type === 'user' && item.text === 'where were we'),
             'Reopened panel should show the previous user message'
+        );
+    });
+
+    test('fills the model picker from a late config_option_update', async () => {
+        const proc = {
+            sessionId: 'sess-1',
+            configOptions: [],
+            isV3Harness: true,
+            agentHarness: 'v3',
+            listSessions: sandbox.stub().resolves([]),
+            onMetadata: null as ((metadata: Record<string, unknown>) => void) | null,
+            onIdleSessionUpdate: null as ((update: Record<string, unknown>) => void) | null,
+        };
+        cliManager.ensureAgent.resolves(proc as never);
+        cliManager.ensureProcess.resolves(proc as never);
+        cliManager.getProcess.returns(proc as never);
+
+        const messageHandler = fakeWebview.onDidReceiveMessage.firstCall.args[0] as (message: { type: string }) => Promise<void>;
+        await messageHandler({ type: 'ready' });
+
+        assert.ok(proc.onIdleSessionUpdate, 'Panel should listen for updates after the session is open');
+        fakeWebview.postMessage.resetHistory();
+        proc.onIdleSessionUpdate!({
+            sessionUpdate: 'config_option_update',
+            configOptions: [
+                {
+                    type: 'select',
+                    id: 'model',
+                    name: 'Model',
+                    category: 'model',
+                    currentValue: 'auto',
+                    options: [
+                        { value: 'auto', name: 'Auto' },
+                        { value: 'claude-opus-5.5', name: 'Claude Opus 5.5' },
+                    ],
+                },
+            ],
+        });
+
+        const posted = fakeWebview.postMessage.getCalls().find(
+            (call: sinon.SinonSpyCall) => call.args[0]?.type === 'configOptions'
+        );
+        assert.ok(posted, 'Late catalog update should reach the webview');
+        const model = (posted!.args[0].options as Array<{ category: string; options: Array<{ value: string }> }>)
+            .find((option) => option.category === 'model');
+        assert.deepStrictEqual(
+            model?.options.map((entry) => entry.value),
+            ['auto', 'claude-opus-5.5'],
         );
     });
 });

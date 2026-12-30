@@ -2,6 +2,12 @@
 
 All notable changes to the Kiro VS Code Extension will be documented in this file.
 
+## [0.3.2] — 2026-12-30
+
+### Fixed
+
+- Model picker on Kiro CLI 3 now receives the full account catalog. The extension listens for late `config_option_update` notifications after `session/load` and `session/new`, instead of leaving the header on the Auto placeholder.
+
 ## [0.3.1] — 2026-12-28
 
 ### Fixed

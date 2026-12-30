@@ -12,7 +12,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
 import { CliManager } from '../cli/cliManager';
-import type { CliProcess } from '../cli/cliProcess';
+import { parseConfigOptions, type CliProcess } from '../cli/cliProcess';
 import { isLegacyV2SessionId, mergeSessionCatalog } from '../cli/sessionCatalog';
 import { readV2Sessions } from '../cli/v2Sessions';
 import { WorkspaceContextProvider } from '../context/workspaceContextProvider';
@@ -216,15 +216,11 @@ export class ChatPanelProvider implements vscode.Disposable {
 
         try {
             const cliProcess = await this._cliManager.ensureProcess();
+            this._watchCliProcess(cliProcess);
             if (cliProcess.sessionId) {
                 this._rememberSession(cliProcess.sessionId);
             }
             _log.appendLine(`[Chat] Sending prompt: "${promptText.substring(0, 120)}"`);
-
-            // Wire up metadata handler for context usage
-            cliProcess.onMetadata = (metadata) => {
-                this._handleMetadataNotification(metadata);
-            };
 
             // Send config options to webview if available (Requirement 12.1)
             if (cliProcess.configOptions.length > 0) {
@@ -402,6 +398,7 @@ export class ChatPanelProvider implements vscode.Disposable {
         if (!proc || !saved) {
             return;
         }
+        this._watchCliProcess(proc);
         await this._runExclusive(async () => {
             if (proc.sessionId) {
                 return;
@@ -443,6 +440,7 @@ export class ChatPanelProvider implements vscode.Disposable {
         try {
             await this._runExclusive(async () => {
                 const proc = await this._cliManager.ensureAgent();
+                this._watchCliProcess(proc);
                 if (proc.isV3Harness && isLegacyV2SessionId(sessionId)) {
                     this._postMessage({
                         type: 'systemMessage',
@@ -466,6 +464,7 @@ export class ChatPanelProvider implements vscode.Disposable {
         try {
             await this._runExclusive(async () => {
                 const proc = await this._cliManager.ensureAgent();
+                this._watchCliProcess(proc);
                 const id = await proc.createSession(this._cliManager.getWorkspacePath());
                 this._transcript = [];
                 this._contextUsage = { conversation: 0, mcpTools: 0, steeringFiles: 0, total: 0 };
@@ -786,7 +785,10 @@ export class ChatPanelProvider implements vscode.Disposable {
      */
     private async _publishModelList(): Promise<void> {
         try {
+            const agent = await this._cliManager.ensureAgent();
+            this._watchCliProcess(agent);
             const cliProcess = await this._cliManager.ensureProcess();
+            this._watchCliProcess(cliProcess);
             if (cliProcess.configOptions.length > 0) {
                 this._postMessage({ type: 'configOptions', options: cliProcess.configOptions });
             }
@@ -794,6 +796,23 @@ export class ChatPanelProvider implements vscode.Disposable {
             const message = err instanceof Error ? err.message : String(err);
             _log.appendLine(`[Chat] Model list unavailable: ${message}`);
         }
+    }
+
+    /**
+     * Keeps model and context updates flowing after `session/load` or
+     * `session/new` returns. CLI V3 sends the full catalog in a later
+     * `config_option_update`.
+     */
+    private _watchCliProcess(proc: CliProcess | null | undefined): void {
+        if (!proc) {
+            return;
+        }
+        proc.onMetadata = (metadata) => {
+            this._handleMetadataNotification(metadata);
+        };
+        proc.onIdleSessionUpdate = (update) => {
+            this._recordUpdate(update, this._domSynced);
+        };
     }
 
     /**
@@ -805,6 +824,7 @@ export class ChatPanelProvider implements vscode.Disposable {
     private async _handleModelSelection(configId: string, value: string): Promise<void> {
         try {
             const cliProcess = await this._cliManager.ensureProcess();
+            this._watchCliProcess(cliProcess);
 
             // Try ACP protocol first
             try {
@@ -853,27 +873,7 @@ export class ChatPanelProvider implements vscode.Disposable {
      */
     private _parseAndSendConfigOptions(update: Record<string, unknown>): void {
         try {
-            const configOptions = update.configOptions as Array<Record<string, unknown>> | undefined;
-            if (!configOptions || !Array.isArray(configOptions)) {
-                return;
-            }
-
-            const options = configOptions.map((o) => {
-                const opts = (o.options as Array<Record<string, unknown>> || []).map((opt) => ({
-                    value: (opt.value as string) || '',
-                    name: (opt.name as string) || (opt.value as string) || '',
-                    description: (opt.description as string) || '',
-                }));
-                return {
-                    id: (o.id as string) || '',
-                    name: (o.name as string) || (o.id as string) || '',
-                    description: (o.description as string) || '',
-                    category: (o.category as string) || '',
-                    currentValue: (o.currentValue as string) || '',
-                    options: opts,
-                };
-            });
-
+            const options = parseConfigOptions(update);
             if (options.length > 0) {
                 this._postMessage({ type: 'configOptions', options });
             }

@@ -366,7 +366,7 @@
     function handleConfigOptions(options) {
         var modelOption = null;
         for (var i = 0; i < options.length; i++) {
-            if (options[i].category === 'model') {
+            if (options[i].category === 'model' || options[i].id === 'model') {
                 modelOption = options[i];
                 break;
             }
@@ -384,6 +384,9 @@
 
         for (var j = 0; j < modelOption.options.length; j++) {
             var opt = modelOption.options[j];
+            if (!opt || !opt.value) {
+                continue;
+            }
             var optEl = document.createElement('option');
             optEl.value = opt.value;
             optEl.textContent = opt.name;
